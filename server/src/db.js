@@ -1,8 +1,15 @@
 import fs from 'fs';
 import path from 'path';
+import pg from 'pg';
+
+const { Pool } = pg;
 
 const DATA_DIR = process.env.DATA_DIR || path.resolve('data');
 const DB_FILE = path.join(DATA_DIR, 'learntube_db.json');
+
+let pgPool = null;
+let storageBackend = 'local-json';
+let persistQueue = Promise.resolve();
 
 // Initial schema structure
 const defaultState = {
@@ -40,8 +47,48 @@ const defaultState = {
 
 let dbState = { ...defaultState };
 
-// Initialize database directory and file
-export const initDB = () => {
+// Initialize database (PostgreSQL when DATABASE_URL is configured, JSON file fallback locally)
+export const initDB = async () => {
+  const databaseUrl = (process.env.DATABASE_URL || '').trim();
+
+  if (databaseUrl) {
+    try {
+      const useSsl = process.env.PGSSL !== 'disable' && !databaseUrl.includes('localhost');
+      pgPool = new Pool({
+        connectionString: databaseUrl,
+        ssl: useSsl ? { rejectUnauthorized: false } : false,
+      });
+
+      await pgPool.query(`
+        CREATE TABLE IF NOT EXISTS learntube_state (
+          id TEXT PRIMARY KEY,
+          data JSONB NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+
+      const res = await pgPool.query('SELECT data FROM learntube_state WHERE id = $1', ['primary']);
+      if (res.rows.length > 0 && res.rows[0].data) {
+        dbState = { ...defaultState, ...res.rows[0].data };
+        console.log('[Database] Loaded persistent state from PostgreSQL');
+      } else {
+        await pgPool.query(
+          `INSERT INTO learntube_state (id, data, updated_at)
+           VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (id) DO NOTHING`,
+          ['primary', JSON.stringify(defaultState)]
+        );
+        dbState = { ...defaultState };
+        console.log('[Database] Initialized new persistent state in PostgreSQL');
+      }
+      storageBackend = 'postgresql';
+      return;
+    } catch (err) {
+      console.error('[Database] PostgreSQL initialization failed, falling back to JSON file:', err.message);
+      pgPool = null;
+    }
+  }
+
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -56,14 +103,33 @@ export const initDB = () => {
       fs.writeFileSync(DB_FILE, JSON.stringify(defaultState, null, 2), 'utf-8');
       console.log(`[Database] Initialized new persistent store at ${DB_FILE}`);
     }
+    storageBackend = 'local-json';
   } catch (err) {
     console.warn('[Database] Filesystem persistence warning:', err.message);
     dbState = { ...defaultState };
+    storageBackend = 'in-memory';
   }
 };
 
-// Persist current state to JSON file
+// Persist current state to PostgreSQL (if configured) and/or JSON file
 const persist = () => {
+  if (pgPool) {
+    const snapshot = JSON.stringify(dbState);
+    persistQueue = persistQueue
+      .then(() =>
+        pgPool.query(
+          `INSERT INTO learntube_state (id, data, updated_at)
+           VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+          ['primary', snapshot]
+        )
+      )
+      .catch((err) => {
+        console.error('[Database] PostgreSQL persistence error:', err.message);
+      });
+    return;
+  }
+
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -75,6 +141,7 @@ const persist = () => {
 };
 
 export const db = {
+  getStorageInfo: () => storageBackend,
   get: () => dbState,
 
   update: (updater) => {

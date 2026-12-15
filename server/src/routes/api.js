@@ -12,6 +12,7 @@ router.get('/health', (req, res) => {
     status: 'healthy',
     service: 'LearnTube AI API Server',
     version: '1.0.0',
+    storage: db.getStorageInfo(),
     timestamp: new Date().toISOString(),
   });
 });
