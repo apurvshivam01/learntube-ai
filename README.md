@@ -1,3 +1,13 @@
+## Live Demo
+
+**[Open LearnTube AI](https://learntube-ai-seven.vercel.app)**
+
+Experience LearnTube AI live! Transform YouTube videos into an interactive learning experience with AI-powered explanations, summaries, quizzes, flashcards, and more.
+
+**Deployment:**
+- Frontend: Vercel
+- Backend: Render
+- Database: PostgreSQL
 # LearnTube AI 🎓🚀
 
 > **"Turn YouTube into Your Personal University."**
